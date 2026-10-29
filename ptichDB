@@ -1,0 +1,484 @@
+# PHÂN TÍCH CƠ SỞ DỮ LIỆU — HỆ THỐNG QUẢN LÝ THƯ VIỆN
+
+Nguồn: "BÁO CÁO BÀI TẬP LỚN — PHÂN TÍCH THIẾT KẾ HỆ THỐNG THÔNG TIN", Nhóm 6, Khoa CNTT – Đại học Thủy Lợi (file `tai_lieu.txt`, xuất ra từ Google Docs của nhóm).
+
+Cột "Căn cứ" chỉ rõ thuộc tính lấy từ đâu trong tài liệu: dòng cụ thể (đặc tả nghiệp vụ mục I.1) hoặc mã use case (UC01–UC23). Thuộc tính tôi phải bổ sung để khóa ngoại/runh buộc hoạt động được đánh dấu **(suy luận)** và ghi rõ lý do — nhóm quyết định có giữ hay bỏ.
+
+Quy ước kiểu liệu: MySQL/MariaDB (PHP MVC thường đi với MySQL), utf8mb4.
+
+Bản DDL chạy được ngay cho UC01–UC04 (6 bảng, kèm dữ liệu mẫu và CHECK constraint): `bai_tap_web/ddl_uc1-4.sql`. Trong file SQL, tên bảng/cột viết liền không dấu theo đúng tên bảng ở mục 5.1: `taikhoan`, `docgia`, `nhanvien`, `nguoigiamho`, `thedocgia`, `hosodangkythe`. Tài liệu này vẫn giữ cách gọi có gạch nối cho dễ đọc (`nguoi_giam_ho`, `loai_doi_tuong`) — khi code thì lấy tên trong file SQL làm chuẩn.
+
+---
+
+## 0. Đối chiếu 3 cơ sở dữ liệu nêu trong tài liệu
+
+Tài liệu gọi tên 3 "DB" ở các use case nhưng phần 5.1 lại liệt kê 19 bảng một phẳng. Ánh xạ đúng như sau:
+
+| Tên trong tài liệu | Xuất hiện tại | Bảng thực tế |
+|---|---|---|
+| **DB TaiKhoan** | UC01 (dòng 326, 330, 337, 354–360) | `HoSoDangKyThe` → `DocGia` / `NguoiGiamHo` → `TheDocGia` → `TaiKhoan` |
+| **DB Người dùng** | UC02 (dòng 453, 474–476) | `DocGia` (tra theo số thẻ, đối chiếu ngày sinh) |
+| **DB Tài khoản** | UC02 (dòng 454, 458, 478–481), UC03 (dòng 560–563) | `TaiKhoan` (mật khẩu đã mã hóa, trạng thái "chưa thiết lập mật khẩu") |
+
+Lưu ý khi viết báo cáo: DB TaiKhoan trong UC01 thực chất là CSDL **hồ sơ người dùng**, không phải bảng `TaiKhoan` (đăng nhập). Hai thứ này trùng tên dễ bị hội đồng hỏi. Nên đổi trong UC01 thành "DB Hồ sơ đăng ký" hoặc giải thích rõ ngay dưới sơ đồ.
+
+---
+
+## 1. Danh sách bảng theo nghiệp vụ (19 bảng + 3 bảng đề xuất thêm)
+
+| # | Bảng | Nhóm nghiệp vụ | Use case phục vụ |
+|---|---|---|---|
+| 1 | `Taikhoan` | Tài khoản – xác thực | UC02, UC03, UC04 |
+| 2 | `Docgia` | Hồ sơ bạn đọc | UC01, UC03, UC04, UC05, UC09, UC13–UC15 |
+| 3 | `Nhanvien` | Hồ sơ nhân viên | UC05, UC06, UC08, UC10–UC15, UC17–UC23 |
+| 4 | `Nguoigiamho` | Hồ sơ bạn đọc (trẻ em) | UC01 (luồng thay thế 2) |
+| 5 | `Thedocgia` | Thẻ | UC13, UC14, UC15, UC05 |
+| 6 | `Hosodangkythe` | Cấp thẻ | UC01 |
+| 7 | `Dattruoc` | Lưu thông | UC08 (bước 7), UC19 (bước 9) |
+| 8 | `Baocaothongke` | Báo cáo | UC23 |
+| 9 | `Gahanthẻ` → `Giahenthe` | Cấp thẻ / doanh thu | UC13 |
+| 10 | `Phieumuon` | Lưu thông | UC05, UC08, UC09, UC11, UC12 |
+| 11 | `Dangkymuon` → `Dangkigoimuon` | Gói dịch vụ / doanh thu | UC05, UC07 |
+| 12 | `Goimuon` | Tham số nghiệp vụ | UC07 |
+| 13 | `Phieunhacnho` | Nhắc nợ | UC09 |
+| 14 | `Chitietnhacnho` | Nhắc nợ | UC09 |
+| 15 | `Chitietphieumuon` | Lưu thông | UC05, UC08, UC10, UC11, UC12 |
+| 16 | `Lichsugiahanmuon` | Lưu thông / kiểm toán | UC08 |
+| 17 | `Vipham` | Xử phạt | UC10, UC11, UC12 |
+| 18 | `Cuonsach` | Kho (bản vật lý) | UC05, UC06, UC10, UC11, UC16, UC19 |
+| 19 | `Dausach` | Kho (mô tảbibliographic) | UC06, UC16, UC17, UC18, UC19 |
+| — | `Thanhtoan` | **Đề xuất thêm** | UC07, UC13, UC12, UC23 (doanh thu) |
+| — | `Vaitro` / `Quyen` | **Đề xuất thêm** | yêu cầu "phân quyền người dùng" (dòng 257) |
+| — | `Thongbao` | **Đề xuất thêm** | UC09 bước 11, UC08 bước 11 (SMS/email) |
+
+Quan trọng: `Dausach` (đầu sách — một ấn phẩm) và `Cuonsach` (một bản in cụ thể trên kệ) là **hai thực thể khác nhau**. Tài liệu đã tách đúng (bảng 18, 19) — đây là điểm thiết kế tốt, giữ nguyên, vì toàn bộ ràng buộc "còn trong kho / đang được mượn" và UC06 "kiểm tra số lượng tồn kho" chỉ chạy được trên `Cuonsach`.
+
+---
+
+## 2. Chi tiết thuộc tính từng bảng
+
+### 2.1 `Taikhoan` — tài khoản đăng nhập
+Căn cứ: UC02 (mật khẩu mã hóa, trạng thái chưa thiết lập), UC03 (đăng nhập bằng tên đăng nhập **hoặc** số thẻ, "duy trì đăng nhập", phiên đăng nhập), UC20 (quy tắc mật khẩu ≥8 ký tự, 1 hoa/1 thường/1 số/1 đặc biệt).
+
+| Thuộc tính | Kiểu | Ràng buộc | Căn cứ |
+|---|---|---|---|
+| `mataikhoan` | INT AI | **PK** | — |
+| `tendangnhap` | VARCHAR(64) | UNIQUE, NOT NULL | UC03 b5 |
+| `matkhau` | VARCHAR(255) | NULL (rỗng tới khi UC02 chạy) — UC02 b15 "mã hóa mật khẩu mới" | UC02 dòng 458, 480 |
+| `da_thiet_lap_mat_khau` | BOOLEAN / TINYINT(1) | NOT NULL, default 0 | UC02 b13 "trạng thái tài khoản đang ở trạng thái chưa thiết lập mật khẩu" |
+| `loai_thiet_lap` | ENUM('du_lan','da_dung') | — | (suy luận) UC02 chỉ cho đổi **một lần**; cột này ngăn dùng lại luồng lần đầu |
+| `vaitro` | ENUM('doc_gia','nhan_vien','quan_ly') | NOT NULL | mục II.1: 3 actor người dùng (dòng 257–259) |
+| `nguoi_dung_loai` + `nguoi_dung_id` | ENUM('doc_gia','nhan_vien') + INT | NOT NULL | UC03 b8 "lấy thông tin người dùng từ CSDL người dùng" |
+| `dang_ki_luu_trang_thai` / `token_giu_phien` | VARCHAR(64), DATETIME | NULL | UC03 b10 "Duy trì đăng nhập" (suy luận: cần lưu token mới hết hạn đăng nhập) |
+| `trang_thai` | ENUM('hoat_dong','khoa') | NOT NULL | UC07 2a "Thẻ đang bị khoá… chặn chức năng đăng ký" |
+| `ngay_tao`, `lan_dang_nhap_cuoi` | DATETIME | (suy luận) phục vụ báo cáo/kiểm toán |
+
+Ghi chú thiết kế: UC03 cho đăng nhập bằng *tên đăng nhập hoặc số thẻ*. Hai cách làm: (a) một cột `tendangnhap` và khi cấp thẻ ghi `tendangnhap = mã thẻ` cho độc giả; (b) `OR` trong câu query. Nên chọn (a) — đơn giản hơn cho nhóm, và đúng tinh thần "tên đăng nhập/số thẻ".
+
+`nguoi_dung_loai` + `nguoi_dung_id` là quan hệ kiểu polymorphic; nếu nhóm muốn "chuẩn sư phạm" thì tách thành hai cột khóa ngoại `madocgia` NULL và `manhanvien` NULL (bắt buộc đúng một trong hai bằng CHECK). Cách sau dễ viết JOIN trong Model PHP hơn — **khuyến nghị dùng cách này cho bài tập lớn**.
+
+### 2.2 `Docgia` — hồ sơ độc giả
+Căn cứ: UC01 luồng thay thế 1 (người lớn, dòng 367), UC01 luồng thay thế 2 (trẻ em, dòng 375), UC04 (danh sách trường form, dòng 644), đăng ký trực tuyến (dòng 112), đăng ký tại quầy (dòng 113), thẻ độc giả (dòng 95–99).
+
+| Thuộc tính | Kiểu | Ràng buộc | Căn cứ |
+|---|---|---|---|
+| `madocgia` | INT AI | **PK** | — |
+| `hoten` | VARCHAR(120) | NOT NULL | UC01/UC04, dòng 95 |
+| `ngaysinh` | DATE | NOT NULL | UC01; UC02 đối chiếu ngày sinh để xác thực |
+| `gioitinh` | ENUM('nam','nu','khac') | NOT NULL | UC01 dòng 367 |
+| `dantoc` | VARCHAR(40) | NOT NULL | UC01 dòng 367 |
+| `quoctich` | VARCHAR(40) | NOT NULL | UC01 dòng 367 |
+| `socccd` | VARCHAR(20) | **UNIQUE**, NULL được với trẻ em | UC01 dòng 367; ngoại lệ 4 dòng 411 "trùng CMND/Passport" |
+| `noicap` | VARCHAR(120) | NULL | UC01 dòng 367 "Nơi cấp" |
+| `nghenghiep` | VARCHAR(100) | NULL | UC01 dòng 367 (chỉ biểu mẫu người lớn) |
+| `trinhdo` | VARCHAR(60) | NULL | UC01 dòng 367 "Trình độ"; UC04 "trình độ học vấn" |
+| `email` | VARCHAR(120) | **UNIQUE**, NULL được với trẻ em | UC01 dòng 367, 377; ngoại lệ trùng dòng 411 |
+| `sodienthoai` | VARCHAR(15) | **UNIQUE**, NOT NULL | UC01 dòng 367; UC09 cần SĐT để gửi nhắc nhở |
+| `diachihientai` | VARCHAR(200) | NOT NULL | UC01 dòng 367, UC04 dòng 644 |
+| `loai_doi_tuong` | ENUM('nguoi_lon','tre_em') | NOT NULL | UC01 b3, b14–16 (2 tab) |
+| `truonghoc`, `lop` | VARCHAR(120), VARCHAR(20) | NULL — chỉ dùng cho `tre_em` | UC01 dòng 375 |
+| `manguoigiamho` | INT | **FK → Nguoigiamho**, NOT NULL khi `loai_doi_tuong='tre_em'` | UC01 b16 "kèm thông tin cha/mẹ hoặc người bảo hộ" |
+| `duoc_mien_phi` | BOOLEAN + `ly_do_mien_phi` ENUM('tuoi_60_trong','khuyet_tat','thieu_nhi') | default 0 | dòng 79–80 (miễn phí người >60, khuyết tật), dòng 86 (miễn phí <16 tuổi) |
+| `anh` | VARCHAR(255) (đường dẫn file) | NOT NULL | UC01 b6, UC04 A2; dòng 98 ảnh 2x3 |
+| `mataikhoan` | INT | **FK → Taikhoan** | UC03 "tài khoản đã được liên kết với hồ sơ người dùng" |
+| `ngaytao`, `ngaycapnhat` | DATETIME | NOT NULL | UC04 |
+
+Ràng buộc CHECK nên nêu trong báo cáo: `loai_doi_tuong='tre_em' ⇒ truonghoc/lop/manguoigiamho NOT NULL` và `socccd/email` được phép NULL; `'nguoi_lon' ⇒ socccd, email NOT NULL`.
+
+### 2.3 `Nhanvien` — nhân viên
+Căn cứ: mục I.1 dòng 137 (mã NV, tên NV, điện thoại, mô tả khác: địa chỉ, CCCD, giới tính, ngày sinh), UC20 dòng 1600 (Mã nv, SĐT, tên, ngày sinh, địa chỉ, **chức vụ**, giới tính, email + quy tắc mật khẩu), UC21, UC22.
+
+| Thuộc tính | Kiểu | Ràng buộc | Căn cứ |
+|---|---|---|---|
+| `manhanvien` | VARCHAR(20) hoặc INT AI | **PK**, UNIQUE | dòng 137, UC20 5.5 "mã nhân viên không trùng" |
+| `hoten` | VARCHAR(120) | NOT NULL | UC20 |
+| `ngaysinh` | DATE | NOT NULL, hợp lệ | UC20 5.6 |
+| `gioitinh` | ENUM | NOT NULL | UC20 |
+| `socccd` | VARCHAR(20) | UNIQUE (suy luận) | dòng 137 |
+| `diachi` | VARCHAR(200) | NOT NULL | dòng 137 |
+| `sodienthoai` | VARCHAR(15) | **UNIQUE**, đúng định dạng | UC20 5.4 "SĐT đúng định dạng và không trùng" |
+| `email` | VARCHAR(120) | **UNIQUE**, đúng định dạng | UC20 5.2 |
+| `chucvu` | VARCHAR(60) | NOT NULL | UC20 — chính cột này tách "nhân viên" khỏi "quản lý" |
+| `trang_thai` | ENUM('lam_viec','ngung_viec') | default 'lam_viec' | dòng 137: "xoá nhân viên khi hết hợp đồng hoặc bị sa thải" — **nên mềm (soft delete)**, vì `Phieumuon`, `Vipham`, `Giahenthe` đều FK tới nhân viên; xóa cứng sẽ mất dấu ai lập phiếu |
+| `mataikhoan` | INT | **FK → Taikhoan**, NOT NULL | UC20 mục đích "đăng nhập và có quyền quản trị" |
+
+Ngoại lệ UC22 5a "tài khoản quản trị cuối cùng" ⇒ ràng buộc mức ứng dụng: không được xóa/hạ quyền `quan_ly` nếu là tài khoản quản trị duy nhất.
+
+### 2.4 `Nguoigiamho` — cha/mẹ hoặc người bảo hộ
+Căn cứ: UC01 luồng thay thế 2, dòng 377 (Tên, Địa chỉ hiện tại, Điện thoại, Email).
+
+| Thuộc tính | Kiểu | Ràng buộc |
+|---|---|---|
+| `manguoigiamho` | INT AI | **PK** |
+| `hoten` | VARCHAR(120) | NOT NULL |
+| `diachihientai` | VARCHAR(200) | NOT NULL |
+| `sodienthoai` | VARCHAR(15) | NOT NULL |
+| `email` | VARCHAR(120) | NULL |
+| `quan_he` | ENUM('cha','me','nguoi_bao_ho') | NOT NULL — (suy luận) tài liệu gọi là "cha/mẹ **hoặc** người bảo hộ", cần lưu để phân biệt |
+
+Một người giám hộ có thể đứng tên nhiều trẻ (anh/ch em) ⇒ quan hệ 1:N, `Docgia.manguoigiamho`.
+
+### 2.5 `Thedocgia` — thẻ độc giả
+Căn cứ: dòng 94–99 (họ tên, mã số thẻ, ngày cấp và ngày hết hạn, ảnh 2x3, đơn vị cấp), dòng 81 & 88 (hạn sử dụng 1 năm), UC13 dòng 1221–1229, UC14 dòng 1293–1297, UC15 dòng 1342–1349.
+
+| Thuộc tính | Kiểu | Ràng buộc | Căn cứ |
+|---|---|---|---|
+| `mathe` | VARCHAR(20) | **PK** — "mã số thẻ" | dòng 96; UC02 nhập "số thẻ" |
+| `madocgia` | INT | **FK → Docgia**, NOT NULL | một người 1 thẻ; UC13 hiển thị họ tên theo mã thẻ |
+| `loai_the` | ENUM('nguoi_lon','thieu_nhi') | NOT NULL | dòng 73 vs 84 (hai dịch vụ cấp thẻ) |
+| `ngaycap` | DATE | NOT NULL | dòng 97 |
+| `ngayhethan` | DATE | NOT NULL | dòng 97; mặc định = ngaycap + 1 năm (dòng 81, 88) |
+| `anhthe` | VARCHAR(255) | NULL — ảnh in trên thẻ 2x3 | dòng 98 |
+| `donvicap` | VARCHAR(120) | NOT NULL | dòng 99 "Đơn vị cấp" |
+| `trang_thai` | ENUM('hoat_dong','het_han','bi_huy') | NOT NULL | UC13 b5, UC15 b4 — **đúng 3 giá trị tài liệu nêu** |
+| `ngay_huy`, `ly_do_huy` | DATE, VARCHAR(200) | NULL | UC14 b8 "cập nhật trạng thái Bị hủy", "Thông tin hủy thẻ được lưu" |
+| `phi_lam_the` | DECIMAL(10,0) | NOT NULL (40.000 / 20.000 / 0) | dòng 76–87 |
+| `in_the_cung` | BOOLEAN | default 1 | dòng 82 "Gia hạn (nếu không in lại thẻ)" |
+
+UC13 b10 cần `ngayhethan` để cộng dồn: còn hạn ⇒ cộng từ ngày hết hạn cũ; hết hạn ⇒ cộng từ ngày hiện tại. Logic này nằm ở Model `TheDocgia::giaHan()`, không phải cột.
+
+### 2.6 `Hosodangkythe` — hồ sơ đăng ký thẻ
+Căn cứ: UC01 (mục đích "lưu hồ sơ đăng ký", b15 lưu hồ sơ người lớn, b16 lưu hồ sơ trẻ em kèm người giám hộ; ngoại lệ 5 "lỗi lưu hồ sơ").
+
+| Thuộc tính | Kiểu | Ràng buộc |
+|---|---|---|
+| `mahoso` | INT AI | **PK** |
+| `loai_doi_tuong` | ENUM('nguoi_lon','tre_em') | NOT NULL |
+| `hinh_thuc` | ENUM('truc_tuyen','tai_quay') | NOT NULL — dòng 111 "đăng ký trực tuyến hoặc gặp nhân viên đăng ký tại quầy" |
+| `hoten`,`ngaysinh`,`gioitinh`,`dantoc`,`quoctich`,`socccd`,`noicap`,`nghenghiep`,`trinhdo`,`email`,`sodienthoai`,`diachihientai`,`truonghoc`,`lop` | như `Docgia` | NOT NULL theo từng tab |
+| `anhdangky` | VARCHAR(255) | NOT NULL — UC01 b6 |
+| `manguoigiamho` | INT | **FK**, NOT NULL với tab Trẻ em |
+| `manhanvien_tiennhan` | INT | **FK → Nhanvien**, NULL — hồ sơ nộp tại quầy do nhân viên nhập (dòng 113) |
+| `ngay_gui` | DATETIME | NOT NULL |
+| `trang_thai` | ENUM('cho_xu_ly','da_duyet','tu_choi') | NOT NULL — (suy luận) tài liệu chỉ nói "lưu hồ sơ", chưa có bước duyệt; nếu giữ đúng tài liệu thì bỏ cột này và insert thẳng vào `Docgia` |
+| `madocgia` | INT | **FK → Docgia**, NULL — trỏ về hồ sơ sau khi duyệt |
+| `ly_do_tu_choi` | VARCHAR(200) | NULL |
+
+Đây là bảng dễ bị hội đồng hỏi nhất ("vì sao không lưu thẳng vào Độc giả?"). Trả lời đúng tài liệu: UC01 chỉ **lưu hồ sơ đăng ký**, chưa nói tạo thẻ — nên `Hosodangkythe` là bảng chờ xử lý, `Thedocgia` sinh ra khi nhân viên xét duyệt. Nếu nhóm chọn hướng đơn giản (không duyệt), hãy xóa bảng 6 khỏi danh mục và báo trước trong slide.
+
+### 2.7 `Dattruoc` — đơn đặt trước tài liệu
+Căn cứ: UC19 b9 & 8a "có đang được mượn hoặc **có đơn đặt trước** không"; UC08 b7 "kiểm tra xem có độc giả nào Đặt chỗ trước cho tài liệu này hay không", 7.1 và dòng 205 "Tài liệu đã có độc giả khác đặt trước".
+
+| Thuộc tính | Kiểu | Ràng buộc |
+|---|---|---|
+| `madattruoc` | INT AI | **PK** |
+| `madocgia` | INT | **FK → Docgia**, NOT NULL |
+| `madausach` | INT | **FK → Dausach**, NOT NULL — (suy luận) đặt trước *đầu sách* chứ không phải một cuốn cụ thể, vì mọi cuốn của đầu sách đều đang được mượn |
+| `ngay_dat` | DATETIME | NOT NULL |
+| `trang_thai` | ENUM('cho','da_phuc_vu','da_huy','het_han') | NOT NULL default 'cho' |
+| `ghi_chu` | VARCHAR(200) | NULL |
+
+Ràng buộc duy nhất nên nêu: chỉ tồn tại **một** đơn `trang_thai='cho'` cho mỗi cặp (`madocgia`, `madausach`) ⇒ UNIQUE KEY.
+Khoảng trống tài liệu: UC không mô tả *cách tạo* đơn đặt trước (không có use case "Đặt trước"). Nếu nhóm không làm chức năng này thì bảng 7 vẫn phải giữ vì UC08/UC19 đọc nó — chỉ cần ghi rõ trong báo cáo "đặt trước ghi nhận thủ công bởi nhân viên".
+
+### 2.8 `Baocaothongke` — báo cáo thống kê
+Căn cứ: UC23 b2 (loại báo cáo, ngày bắt đầu, ngày kết thúc), b5 (số thẻ độc giả mới trong tháng, danh sách đầu sách được mượn trong tháng), b6–7 (quản lý yêu cầu lưu báo cáo), dòng 138–141.
+
+| Thuộc tính | Kiểu | Ràng buộc |
+|---|---|---|
+| `ma_baocao` | INT AI | **PK** |
+| `loai_baocao` | ENUM('the_moi','sach_muon_trong_thang','doanh_thu','vi_pham','ton_kho') | NOT NULL — 2 giá trị đầu có trong tài liệu; 3 giá trị sau suy luận từ tựa UC23 "Thống kê báo cáo & **doanh thu**" |
+| `tungay`, `denngay` | DATE | NOT NULL |
+| `du_lieu_baocao` | JSON / LONGTEXT | NOT NULL — snapshot kết quả (báo cáo đã lưu phải đứng vững sau khi dữ liệu thay đổi) |
+| `ngay_lap` | DATETIME | NOT NULL |
+| `manhanvien_lap` | INT | **FK → Nhanvien** |
+| `trang_thai` | ENUM('chi_hien_thi','da_luu') | NOT NULL — UC23 luồng thay thế 6a "nếu Quản lý không yêu cầu lưu → chỉ hiển thị, không lưu" |
+
+### 2.9 `Giahenthe` — gia hạn thẻ
+Căn cứ: UC13 (dòng 1210–1245): "Thời hạn sử dụng thẻ được cập nhật thêm 1 năm", "Hệ thống lưu thông tin thanh toán (**số tiền, thời gian, nhân viên thực hiện**) vào cơ sở dữ liệu", phí 20.000đ hoặc miễn phí, b10 quy tắc cộng ngày.
+
+| Thuộc tính | Kiểu | Ràng buộc |
+|---|---|---|
+| `magiah_the` | INT AI | **PK** |
+| `mathe` | VARCHAR(20) | **FK → Thedocgia**, NOT NULL |
+| `ngay_gia_han` | DATE | NOT NULL |
+| `ngay_han_cu` | DATE | NOT NULL (lưu để truy vết quy tắc cộng từ ngày nào) |
+| `ngay_han_moi` | DATE | NOT NULL = ngày hiện tại + 1 năm |
+| `so_tien` | DECIMAL(10,0) | NOT NULL (20.000 hoặc 0) |
+| `mien_phi` | BOOLEAN | default 0 |
+| `hinh_thuc_thanh_toan` | ENUM('tien_mat','chuyen_khoan','qr','vi_dien_tu') | NULL khi miễn phí — dòng 1236 |
+| `manhanvien_thuc_hien` | INT | **FK → Nhanvien**, NOT NULL — nêu tường minh dòng 1213 |
+| `trang_thai` | ENUM('thanh_cong','that_bai') | NOT NULL — UC13 9b "không ghi nhận thanh toán" |
+
+### 2.10 `Phieumuon` — phiếu mượn
+Căn cứ: dòng 114–115 (số phiếu, ngày mượn, mã thẻ độc giả, thông tin tài liệu mượn, nhân viên lập phiếu, "một phiếu chỉ mượn được số tài liệu nhất định"), dòng 154–159, UC05 b7 (hạn trả = +30 ngày), UC05 b10 (trạng thái), UC11 b11 ("đã kết thúc").
+
+| Thuộc tính | Kiểu | Ràng buộc | Căn cứ |
+|---|---|---|---|
+| `sophieumuon` | INT AI / VARCHAR | **PK** — "Số phiếu mượn" | dòng 155 |
+| `mathe` | VARCHAR(20) | **FK → Thedocgia**, NOT NULL | dòng 115, 157 |
+| `manhanvien_lapphieu` | INT | **FK → Nhanvien**, NOT NULL | dòng 159 "Nhân viên lập phiếu" |
+| `ngaymuon` | DATE | NOT NULL, default hôm nay | UC05 b7 "tự động điền Ngày mượn" |
+| `hantra` | DATE | NOT NULL = ngaymuon + 30 | UC05 b7 "(+30 ngày)"; dòng 104 |
+| `trang_thai` | ENUM('dang_muon','da_ket_thuc') | NOT NULL | UC11 b11, dòng 174 "phiếu mượn được cập nhật sang trạng thái đã kết thúc" |
+| `madangkygoi` | INT | **FK → Dangkigoimuon** — (suy luận) phiếu phải chiếu theo gói đang hiệu lực để chặn vượt hạn mức | dòng 147 |
+| `tong_gia_tri` | DECIMAL(10,0) | NOT NULL, sinh ra từ tổng `Dausach.gia_nhap` của các cuốn trong phiếu | dòng 108–110 (300.000/450.000/750.000), UC05 5.2 |
+
+**Điểm mập mờ cần chốt với nhóm (nên ghi hẳn vào báo cáo):** hạn trả được nói ở cả hai cấp — UC05 b7 gán "Hạn trả" cho *phiếu*, còn UC08 b10 "cập nhật hạn trả mới vào **phiếu mượn**" trong khi UC11 b5 hiển thị "Hạn trả" của *từng tài liệu* và UC09 tính quá hạn *từng tài liệu*. Cách an toàn nhất: giữ `hantra` trên `Phieumuon` **và** `hantra` trên `Chitietphieumuon` (gia hạn theo từng cuốn ⇒ chỉ chạm bản ghi chi tiết). Nếu muốn chuẩn 3NF thì bỏ `hantra` ở phiếu, chỉ giữ ở chi tiết, và suy ra trạng thái phiếu bằng `MIN/MAX`.
+
+### 2.11 `Dangkigoimuon` — đăng ký gói mượn
+Căn cứ: dòng 105 "Các gói mượn có giá trị trong 1 năm, tính từ ngày đăng ký gói"; UC07 (thanh toán QR/ví/thẻ, b7 "tự động cập nhật **ngày hết hạn gói và các tham số hạn mức** vào tài khoản", 4.1 nâng cấp gói giữa kỳ + tính chênh lệch, 6a lỗi thanh toán giữ gói cũ).
+
+| Thuộc tính | Kiểu | Ràng buộc |
+|---|---|---|
+| `madangkygoi` | INT AI | **PK** |
+| `mathe` | VARCHAR(20) | **FK → Thedocgia**, NOT NULL |
+| `magoi` | INT | **FK → Goimuon**, NOT NULL |
+| `ngay_dang_ky` | DATE | NOT NULL — mốc tính 1 năm |
+| `ngay_het_han` | DATE | NOT NULL = ngay_dang_ky + 1 năm |
+| `so_tien` | DECIMAL(10,0) | NOT NULL (200.000 / 300.000 / 500.000 hoặc phần chênh khi nâng cấp) |
+| `hinh_thuc_thanh_toan` | ENUM('qr','vi_dien_tu','the_ngan_hang') | NOT NULL — UC07 b5 |
+| `ma_giao_dich` | VARCHAR(64) | NULL — mã trả về từ cổng thanh toán, để đối soát |
+| `trang_thai_thanh_toan` | ENUM('thanh_cong','that_bai','da_huy') | NOT NULL — UC07 6a |
+| `trang_thai_goi` | ENUM('hoat_dong','het_hieu_luc','da_nang_cap') | NOT NULL |
+| `magoi_cu` | INT | **FK → Goimuon**, NULL — UC07 4.1 nâng cấp giữa kỳ |
+| `so_tien_chenh_lech` | DECIMAL(10,0) | NULL — UC07 4.1 |
+
+Ràng buộc nghiệp vụ nên viết thành CHECK/trigger hoặc validate trong Model: một thẻ chỉ có **một** đăng ký `hoat_dong` tại một thời điểm ⇒ `UNIQUE(mathe) WHERE trang_thai_goi='hoat_dong'` (MySQL mô phỏng bằng index trên cột tính + kiểm tra ứng dụng).
+
+### 2.12 `Goimuon` — gói dịch vụ mượn (bảng tham số)
+Căn cứ tường minh: dòng 108–110.
+
+| Thuộc tính | Kiểu | 200k | 300k | 500k |
+|---|---|---|---|---|
+| `magoi` | INT AI **PK** | 1 | 2 | 3 |
+| `tengoi` | VARCHAR(60) NOT NULL | Gói 200.000 | Gói 300.000 | Gói 500.000 |
+| `le_phi_nam` | DECIMAL(10,0) NOT NULL | 200000 | 300000 | 500000 |
+| `so_tai_lieu_toi_da_mot_lan_muon` | INT NOT NULL | 2 | 3 | 5 |
+| `tong_gia_tri_toi_da_mot_lan_muon` | DECIMAL(10,0) NOT NULL | 300000 | 450000 | 750000 |
+| `thoi_han_giu_tai_lieu_ngay` | INT NOT NULL | 30 | 30 | 30 |
+| `so_lan_muon_toi_da_nam` | INT | NULL (= không giới hạn, dòng 103) | | |
+| `quyen_loi` | TEXT | mô tả quyền lợi hiển thị ở UC07 b3 | | |
+| `trang_thai` | ENUM('ap_dung','ngung_ap_dung') | NOT NULL | | |
+
+Đây là bảng **nên có dữ liệu mẫu (seed)** — 3 gói trên là con số thật trong tài liệu, đưa vào SQL dump để UC05 kiểm hạn mức chạy được ngay.
+
+### 2.13 `Phieunhacnho` — phiếu nhắc nhở
+Căn cứ: dòng 117 và dòng 179–189, UC09 b10 (số phiếu, ngày lập, mã thẻ, tên độc giả, SĐT, mã & tên tài liệu, số ngày quá hạn, tiền phạt), b12 "trạng thái **đang xử lý**", 10.8 "xóa hoặc chuyển trạng thái → đã xử lý", dòng 189.
+
+| Thuộc tính | Kiểu | Ràng buộc |
+|---|---|---|
+| `sophieu_nhac` | INT AI | **PK** — "Số phiếu nhắc nhở" |
+| `sophieumuon` | INT | **FK → Phieumuon**, NOT NULL — (suy luận) nhắc nhở gắn với một phiếu chưa kết thúc |
+| `mathe` | VARCHAR(20) | **FK → Thedocgia**, NOT NULL (tên độc giả + SĐT lấy qua JOIN, **không** lưu trùng — tài liệu liệt kê chúng vì đó là trường *hiển thị* trên phiếu) |
+| `ngay_lap` | DATETIME | NOT NULL |
+| `tong_so_ngay_qua_han` | INT | NOT NULL (của tài liệu quá hạn nhiều nhất) |
+| `tien_phat_tam_tinh` | DECIMAL(10,0) | NOT NULL = 2000 × số ngày × số cuốn (UC09 b8) |
+| `trang_thai` | ENUM('dang_xu_ly','da_xu_ly','da_xoa') | NOT NULL default 'dang_xu_ly' |
+| `ngay_gui_gan_nhat`, `so_lan_gui` | DATETIME, INT | NULL — UC09 b11 gửi SMS/email, 11c "ghi nhận trạng thái gửi" |
+| `lan_kiem_tra_truoc` | DATETIME | (suy luận) để UC09 9.1 "phiếu nhắc nhở đã tồn tại ⇒ không tạo mới mà cập nhật" — cần cột này để biết phiếu thuộc kỳ nào |
+
+### 2.14 `Chitietnhacnho` — chi tiết phiếu nhắc nhở
+Căn cứ: UC09 7.1–7.4 (nhiều tài liệu quá hạn ⇒ tính riêng từng tài liệu rồi cộng dồn), 10.1–10.5 (trả một phần ⇒ cập nhật trạng thái từng tài liệu).
+
+| Thuộc tính | Kiểu | Ràng buộc |
+|---|---|---|
+| `machitiet_nhac` | INT AI | **PK** |
+| `sophieu_nhac` | INT | **FK → Phieunhacnho**, NOT NULL |
+| `machitiet_muon` | INT | **FK → Chitietphieumuon**, NOT NULL — mỗi dòng ứng một cuốn đang quá hạn |
+| `macuonsach` | INT | **FK → Cuonsach** — "Mã tài liệu mượn"; có thể bỏ nếu đã JOIN qua chi tiết phiếu mượn (chọn một, tránh trùng dữ liệu) |
+| `so_ngay_qua_han` | INT | NOT NULL |
+| `tien_phat` | DECIMAL(10,0) | NOT NULL = 2000 × `so_ngay_qua_han` |
+| `trang_thai` | ENUM('chua_tra','da_tra') | NOT NULL — UC09 10.2/10.3 |
+
+### 2.15 `Chitietphieumuon` — chi tiết phiếu mượn
+Căn cứ: dòng 115 ("thông tin tài liệu mượn: mã, tên, thời hạn trả"), dòng 158 ("Danh sách tài liệu mượn (mã tài liệu, tên tài liệu, hạn trả)"), UC11 b5 (mã, tên, ngày mượn, hạn trả, **trạng thái**), UC10, UC12 b3–4.
+
+| Thuộc tính | Kiểu | Ràng buộc | Căn cứ |
+|---|---|---|---|
+| `machitiet_muon` | INT AI | **PK** | — |
+| `sophieumuon` | INT | **FK → Phieumuon**, NOT NULL | — |
+| `macuonsach` | INT | **FK → Cuonsach**, NOT NULL — mã tài liệu = mã **cuốn**, không phải mã đầu sách | UC10 b3, UC11 b3 "quét mã tài liệu" |
+| `ngaymuon` | DATE | NOT NULL | UC11 b5 |
+| `hantra` | DATE | NOT NULL | dòng 158 |
+| `ngaytra_thucte` | DATE | NULL — rỗng tới khi trả | UC11 b9 |
+| `trang_thai` | ENUM('dang_muon','da_tra','qua_han','hu_hong','bi_mat') | NOT NULL | UC10 b5 (nguyên vẹn / hư hỏng-rách / mất), UC11 b9 |
+| `mo_ta_tinh_trang` | VARCHAR(200) | NULL — ví dụ "rách trang 15, hỏng bìa" | UC10 dòng 1022 nêu đúng ví dụ này |
+| `so_lan_gia_han` | INT | default 0 | UC08 (tài liệu "thuộc loại được phép gia hạn", cần đếm để chặn gia hạn vô hạn — suy luận) |
+
+Ràng buộc UNIQUE nên có: `macuonsach` đang `dang_muon` chỉ xuất hiện **một lần** ⇒ chống "Tài liệu đã được mượn bởi người khác" (UC05 5.1) ở tầng CSDL chứ không chỉ ở ứng dụng.
+
+### 2.16 `Lichsugiahanmuon` — lịch sử gia hạn mượn
+Căn cứ: UC08 (b6–b10 cập nhật hạn trả mới, b11 gửi thông báo xác nhận; 6.1 từ chối vì quá hạn; 7.1 từ chối vì có người đặt trước; 5a thẻ hết hạn; các lý do từ chối dòng 202–206).
+
+| Thuộc tính | Kiểu | Ràng buộc |
+|---|---|---|
+| `magiah_muon` | INT AI | **PK** |
+| `sophieumuon` | INT | **FK → Phieumuon**, NOT NULL |
+| `machitiet_muon` | INT | **FK → Chitietphieumuon**, NOT NULL — gia hạn theo từng cuốn (UC08 b4 "chọn các tài liệu muốn gia hạn") |
+| `hantra_cu` | DATE | NOT NULL |
+| `hantra_moi` | DATE | NOT NULL — UC08 b8 "nhân viên nhập hạn trả mới" (không cố định +30 ngày) |
+| `ngay_gia_han` | DATETIME | NOT NULL |
+| `manhanvien_thuc_hien` | INT | **FK → Nhanvien**, NOT NULL |
+| `ket_qua` | ENUM('thanh_cong','tu_choi') | NOT NULL |
+| `ly_do_tu_choi` | ENUM('the_het_han','phieu_qua_han','co_nguoi_dat_truoc','tai_lieu_khong_duoc_gia_han') | NULL — đúng 4 lý do dòng 202–206 |
+| `da_thong_bao` | BOOLEAN | default 0 — UC08 b11 |
+
+Bảng riêng (thay vì chỉ ghi đè `hantra`) là cần vì UC08 yêu cầu "cập nhật lại thời hạn trả" mà báo cáo/kiểm toán vẫn phải thấy hạn cũ; đồng thời tài liệu đã liệt kê bảng 16.
+
+### 2.17 `Vipham` — xử lý vi phạm
+Căn cứ: UC12 (b5 loại vi phạm: trả quá hạn / hư hỏng / mất; b6 công thức; b7 hiển thị; b10 nhân viên xác nhận thanh toán; b11 "Đã xử lý"; 9a "chưa hoàn tất"), dòng 172–173, dòng 116.
+
+| Thuộc tính | Kiểu | Ràng buộc |
+|---|---|---|
+| `mavipham` | INT AI | **PK** |
+| `sophieumuon` | INT | **FK → Phieumuon**, NOT NULL |
+| `machitiet_muon` | INT | **FK → Chitietphieumuon**, NOT NULL — "Mã tài liệu" (UC12 b3) |
+| `loai_vi_pham` | ENUM('qua_han','hu_hong','bi_mat') | NOT NULL |
+| `so_ngay_qua_han` | INT | NULL — chỉ có với `qua_han`; = ngày hiện tại − hạn trả (UC12 b6) |
+| `don_gia_phat` | DECIMAL(10,0) | NOT NULL default 2000 — "2.000đ/ngày/cuốn" |
+| `tien_phat` | DECIMAL(10,0) | NOT NULL = `so_ngay_qua_han` × 2000 (số cuốn tổng hợp ở phiếu) |
+| `gia_tai_lieu` | DECIMAL(10,0) | NULL — lấy từ `Dausach.gia_nhap` tại thời điểm lập vi phạm, để bồi thường không đổi khi giá nhập sửa |
+| `chi_phi_xu_ly_nghiep_vu` | DECIMAL(10,0) | NOT NULL default 30000 — dòng 116, 173 |
+| `tien_boi_thuong` | DECIMAL(10,0) | NULL = `gia_tai_lieu` + 30000 (khi hỏng/mất) |
+| `tong_tien_phai_thanh_toan` | DECIMAL(10,0) | NOT NULL — UC12 6.1 cộng dồn nhiều tài liệu |
+| `hinh_thuc_thanh_toan` | ENUM | NULL |
+| `trang_thai` | ENUM('chua_hoan_thuat','da_xu_ly') | NOT NULL — UC12 9a và b11 |
+| `manhanvien_xu_ly` | INT | **FK → Nhanvien**, NOT NULL |
+| `ngay_xu_ly` | DATETIME | NULL — tới khi xác nhận thanh toán |
+
+Ghi chú: UC09 đã tạo `Chitietnhacnho` với `tien_phat` tạm tính, UC12 lại tính `tien_phat`. Hai chỗ **một sự thật, hai nơi lưu** ⇒ nên nói rõ trong báo cáo: nhắc nhở chỉ là *tạm tính*, số tiền chính thức nằm ở `Vipham` (và `Vipham` được tạo từ UC12 khi trả sách). Nếu muốn gọn, bỏ `tien_phat` ở `Chitietnhacnho` và tính lúc hiển thị.
+
+### 2.18 `Cuonsach` — cuốn sách (bản vật lý, đơn vị quản lý mượn)
+Căn cứ: dòng 127–131 (trạng thái tài liệu: Còn trong kho / Đang được mượn / Ngừng phục vụ), UC16 b8 (mã tài liệu, **vị trí lưu trữ**, tình trạng), UC05 5.1, UC10 b3, UC11, UC19 b9.
+
+| Thuộc tính | Kiểu | Ràng buộc | Căn cứ |
+|---|---|---|---|
+| `macuonsach` | VARCHAR(30) | **PK** — mã vạch/mã tài liệu quét được | UC10 b2 "nhập hoặc quét mã tài liệu" |
+| `madausach` | INT | **FK → Dausach**, NOT NULL | — |
+| `trang_thai` | ENUM('con_trong_kho','dang_duoc_muon','ngung_phuc_vu') | NOT NULL | dòng 129–131 (đúng 3 giá trị tài liệu nêu) |
+| `vi_tri_luu_tru` | VARCHAR(80) | NOT NULL | UC16 b8 |
+| `duoc_phep_cho_muon` | BOOLEAN | default 1 | dòng 148 "được phép cho mượn"; dòng 196 "thuộc loại được phép gia hạn" — nếu muốn tách riêng thì thêm `duoc_phep_gia_han` |
+| `so_gia` (ký hiệu xếp giá) | VARCHAR(20) | NULL | (suy luận) phục vụ UC06 kiểm kê |
+| `ngay_nhap` | DATE | NULL | nhập sách mới |
+| `ghi_chu_tinh_trang` | VARCHAR(200) | NULL | UC10 (rách trang, hỏng bìa) |
+
+Trạng thái `da_tra` trong UC11 b9 là trạng thái của **chi tiết phiếu mượn**, không phải trạng thái cuốn (cuốn quay về `con_trong_kho`). Nên viết rõ điều này trong báo cáo để tránh hội đồng bắt lỗi.
+
+### 2.19 `Dausach` — đầu sách (mô tả ấn phẩm)
+Căn cứ: dòng 120–127 (Tên sách, Thể loại, Tác giả, Nhà xuất bản, Năm xuất bản, Giá nhập, Trạng thái tài liệu), UC17 b5 (Mã sách, Tên sách, Tác giả, Loại sách, Nhà xuất bản, Năm xuất bản, Số lượng, ISBN), UC16 b2 (từ khóa, nhan đề, tác giả, **chủ đề**, NXB, năm XB) và b8, UC18/UC19.
+
+| Thuộc tính | Kiểu | Ràng buộc | Căn cứ |
+|---|---|---|---|
+| `madausach` | INT AI | **PK** | — |
+| `masach` | VARCHAR(20) | **UNIQUE** | UC17 b5, 7b "trùng mã sách" |
+| `isbn` | VARCHAR(20) | **UNIQUE** | UC17 b5, 7b "trùng ISBN" |
+| `tensach` | VARCHAR(200) | NOT NULL — "nhan đề" trong form tra cứu | dòng 121, UC16 b2 |
+| `tacgia` | VARCHAR(200) | NOT NULL (dạng text, xem mục 4) | dòng 123, UC17 b5 |
+| `theloai` | VARCHAR(80) | NOT NULL | dòng 122 "Thể loại", UC16 "Chủ đề", UC17 "Loại sách" — **ba cách gọi, một khái niệm**, cần thống nhất |
+| `nha_xuat_ban` | VARCHAR(150) | NOT NULL | dòng 124 |
+| `nam_xuat_ban` | SMALLINT | NOT NULL | dòng 125 |
+| `gia_nhap` | DECIMAL(10,0) | NOT NULL | dòng 126 — **chính cột này dùng để tính bồi thường** (dòng 173 "giá bản tài liệu") và giới hạn tổng giá trị lần mượn (dòng 108–110) |
+| `so_luong` | INT | NOT NULL | UC17 b5 "Số lượng" (xem cảnh báo mục 4) |
+| `trang_thai` | ENUM('dang_su_dung','ngung_phuc_vu') | NOT NULL | dòng 131 |
+| `an_bia` | VARCHAR(255) | NULL | hiển thị UC16 (suy luận) |
+| `ngay_them`, `ngay_sua` | DATETIME | NOT NULL | UC17/UC18 |
+
+---
+
+## 3. Quan hệ giữa các bảng (đọc được từ sơ đồ ERD mục 4)
+
+```
+Taikhoan 1 ── 0..1 Docgia        (tài khoản của độc giả)
+Taikhoan 1 ── 0..1 Nhanvien      (tài khoản của nhân viên/quản lý)
+Docgia   1 ── 0..1 Thedocgia     (mỗi độc giả một thẻ còn hiệu lực)
+Docgia   N ── 0..1 Nguoigiamho   (trẻ em → cha/mẹ/người bảo hộ)
+Hosodangkythe 1 ── 0..1 Docgia   (hồ sơ đăng ký → hồ sơ chính thức sau duyệt)
+Thedocgia 1 ── N Phieumuon       (một thẻ nhiều phiếu mượn)
+Thedocgia 1 ── N Dangkigoimuon   (lịch sử đăng ký gói, 1 gói hiệu lực tại một thời điểm)
+Goimuon    1 ── N Dangkigoimuon
+Thedocgia 1 ── N Giahenthe
+Phieumuon  1 ── N Chitietphieumuon
+Cuonsach   1 ── N Chitietphieumuon   (một cuốn chỉ 1 chi tiết đang mượn — UNIQUE có điều kiện)
+Cuonsach   1 ── N Phieunhacnho/Chitietnhacnho (nhắc nợ từng cuốn)
+Chitietphieumuon 1 ── N Lichsugiahanmuon
+Chitietphieumuon 1 ── N Vipham
+Chitietphieumuon 1 ── 0..1 Chitietnhacnho
+Dausach    1 ── N Cuonsach
+Dausach    1 ── N Dattruoc
+Nhanvien   1 ── N Phieumuon        (lập phiếu)
+Nhanvien   1 ── N Giahenthe        (thực hiện gia hạn thẻ)
+Nhanvien   1 ── N Lichsugiahanmuon
+Nhanvien   1 ── N Vipham           (xử lý vi phạm)
+Nhanvien   1 ── N Baocaothongke    (lập báo cáo)
+```
+
+Bốn quan hệ "một nhân viên đứng tên giao dịch" (lập phiếu, gia hạn thẻ, gia hạn mượn, xử lý vi phạm, ghi nhận thanh toán) chính là lý do **không được xóa cứng** `Nhanvien` (ON DELETE CASCADE sẽ phá lịch sử); dùng `ON DELETE RESTRICT` + cột `trang_thai`.
+
+---
+
+## 4. Ràng buộc nghiệp vụ → hiện thực hóa ở đâu
+
+| Nghiệp vụ trong tài liệu | Chỗ đặt ràng buộc |
+|---|---|
+| Thẻ hết hạn / bị hủy ⇒ không được mượn (dòng 144) | Model `Phieumuon::kiemDieuKien()` đọc `Thedocgia.trang_thai` (UC05 b4) |
+| Không có tài liệu quá hạn mới được mượn (dòng 146) | Query `EXISTS(Chitietphieumuon where trang_thai='qua_han')` — chặn ở UC05 b6 |
+| ≤ số cuốn và ≤ tổng giá trị của gói (dòng 147, 160) | `Goimuon.so_tai_lieu_toi_da` × `tong_gia_tri_toi_da`; kiểm trong Model + tính `tong_gia_tri` khi insert `Phieumuon` |
+| Hạn giữ tài liệu ≤ 30 ngày (dòng 104) | `hantra = ngaymuon + 30` — UC05 b7; CHECK `hantra <= ngaymuon + INTERVAL 30 DAY` |
+| Gói có giá trị 1 năm từ ngày đăng ký (dòng 105) | `ngay_het_han = ngay_dang_ky + 1 năm` |
+| Quá hạn 1 ngày ⇒ nhắc nhở (dòng 178) | Job định kỳ (UC09 tác nhân "Hệ thống") quét `Chitietphieumuon` |
+| Phạt 2.000đ/ngày/cuốn (dòng 172) | `Vipham.don_gia_phat` — **không hardcode trong code**, lưu để quản lý đổi mức |
+| Bồi thường = giá tài liệu + 30.000 (dòng 173) | `Vipham.gia_tai_lieu + chi_phi_xu_ly_nghiep_vu` |
+| Gia hạn mượn chỉ khi: thẻ còn hạn, phiếu chưa quá hạn, không có đặt trước, tài liệu được phép gia hạn (dòng 192–196) | 4 điều kiện = 4 nhánh `ly_do_tu_choi` trong `Lichsugiahanmuon` |
+| Gia hạn thẻ: còn hạn ⇒ cộng từ ngày hết hạn; hết hạn ⇒ cộng từ hôm nay (dòng 1240–1241) | Model `Giahenthe` |
+| Miễn phí: >60 tuổi, khuyết tật (dòng 79–80), thiếu nhi <16 (dòng 86) | `Docgia.duoc_mien_phi` + `ngaysinh` (tính tuổi lúc lập phí) |
+| Xóa sách phải kiểm tra đang được mượn / có đặt trước (dòng 1555, 1564) | `FK ON DELETE RESTRICT` từ `Chitietphieumuon`, `Dattruoc` → `Cuonsach`; thông báo lỗi khi vi phạm |
+| Đăng ký không trùng CCCD / Email / SĐT (dòng 411) | UNIQUE trên `Docgia.socccd`, `email`, `sodienthoai` — ràng buộc ở tầng CSDL, không chỉ ở form |
+| NV: email, SĐT, mã NV không trùng; mật khẩu ≥8 đủ 4 loại (dòng 1601–1602) | UNIQUE + validate trong `NhanvienController`/Form |
+| "Tài khoản quản trị cuối cùng" không được xóa (UC22 5a) | Controller/Service đếm `vaitro='quan_ly' AND trang_thai='lam_viec'` |
+
+Hai lỗi thiết kế nên chủ động sửa trước khi nộp:
+
+1. **`Dausach.so_luong` trùng lặp với số dòng `Cuonsach`.** UC06 "kiểm tra số lượng sách tồn kho" phải đếm `Cuonsach` theo trạng thái (`con_trong_kho`), nếu tin vào `so_luong` thì sau mỗi lần mượn/trả/mất số liệu sai ngay. Khuyến nghị: giữ `so_luong` chỉ làm *số bản nhập kho ban đầu*, và tính `con_trong_kho = COUNT(*) FROM Cuonsach WHERE trang_thai='con_trong_kho'`. Nêu rõ trong báo cáo là chủ ý, không phải quên.
+2. **Tác giả / thể loại để dạng text một cột** (theo đúng UC17) thì tìm kiếm theo "Tác giả", "Chủ đề" (UC16 b2) chỉ khớp gần đúng, và một sách nhiều tác giả không biểu diễn được. Nếu nhóm muốn đủ điểm thiết kế chuẩn: tách `Tacgia(matacgia, tentacgia)`, `Dausach_tacgia` (N:N), `Theloai(matheloai, tenthe, chu_de)`; khi đó `Dausach.the_loai` → `Dausach.matheloai`. Đây là 2–3 bảng **ngoài** danh sách 19 bảng của nhóm — nên xin ý kiến nhóm trước khi thêm.
+
+---
+
+## 5. Bốn khoảng trống của tài liệu (nên ghi thành mục "hướng phát triển" hoặc xin chốt)
+
+| Thiếu | Biểu hiện trong tài liệu | Xử lý đề xuất |
+|---|---|---|
+| **Bảng thanh toán / doanh thu** | UC13 bắt lưu "số tiền, thời gian, nhân viên thực hiện"; UC07 có cổng thanh toán QR/ví/thẻ; UC12 xác nhận nộp phạt; UC23 tên là "Thống kê báo cáo **& doanh thu**" — nhưng danh mục 19 bảng không có bảng tiền nào | Thêm `Thanhtoan`(mathanhtoan, loai_giao_dich ENUM('the','goi_muon','phat','boi_thuong'), ma_doi_tuong, so_tien, hinh_thuc, ma_giao_dich, trang_thai, manhanvien_thuc_hien, ngay_thanh_toan). Không có bảng này thì UC23 không lập được báo cáo doanh thu |
+| **Phân quyền** | Actor "Quản lý… phân quyền người dùng" (dòng 257) nhưng không có UC nào là "phân quyền", không có bảng vai trò | Tối thiểu: cột `vaitro` trong `Taikhoan` (đã có ở 2.1). Đầy đủ: `Vaitro` + `Quyen` + `Vaitro_quyen` |
+| **Ghi log thông báo** | UC09 b11 gửi SMS/email, 11a "lỗi gửi thông báo → ghi nhận trạng thái"; UC08 b11 gửi xác nhận | Cột `trang_thai_gui`/`so_lan_gui` trên `Phieunhacnho` (đã liệt kê) hoặc bảng `Thongbao` nếu muốn gửi cả email cảm ơn, nhắc trước hạn |
+| **Đơn đặt trước không có UC tạo** | UC08/UC19 đọc `Dattruoc` nhưng không UC nào ghi | Thêm UC "Đặt trước tài liệu" (độc giả bấm khi sách đang mượn) hoặc ghi rõ "nhân viên tạo thủ công" |
+
+---
+
+## 6. Ánh xạ sang kiến trúc PHP MVC (để viết chương thiết kế)
+
+**Model** (một lớp/bảng, quan hệ 1-1 với mục 2): `TaikhoanModel`, `DocgiaModel`, `NhanvienModel`, `NguoigiamhoModel`, `TheDocgiaModel`, `HoSoDangKyTheModel`, `DatTruocModel`, `BaoCaoThongKeModel`, `GiaHanTheModel`, `PhieuMuonModel`, `DangKyGoiMuonModel`, `GoiMuonModel`, `PhieuNhacNhoModel`, `ChiTietNhacNhoModel`, `ChiTietPhieuMuonModel`, `LichSuGiaHanMuonModel`, `ViPhamModel`, `CuonSachModel`, `DauSachModel` (+ `ThanhToanModel`).
+
+**Controller** theo nhóm UC đã chia trong bảng phân công việc (dòng 211–253):
+
+| Controller | Use case | Người phụ trách trong tài liệu |
+|---|---|---|
+| `AuthController` | UC01 Đăng ký, UC02 Đổi mật khẩu lần đầu, UC03 Đăng nhập, UC04 Cập nhật thông tin | Duy Sơn |
+| `MuonSachController` | UC05 Lập phiếu mượn, UC06 Kiểm tra tồn kho, UC07 Đăng ký gói mượn, UC08 Gia hạn mượn | Tú |
+| `TraSachController` | UC09 Nhắc trả sách, UC10 Kiểm tra tình trạng, UC11 Trả sách, UC12 Xử lý vi phạm | Ngân |
+| `TheDocGiaController` | UC13 Gia hạn thẻ, UC14 Hủy thẻ, UC15 Kiểm tra thẻ, UC16 Tra cứu tài liệu | Hòa |
+| `QuanTriController` | UC17–UC19 sách, UC20–UC22 nhân viên, UC23 thống kê & doanh thu | Thủy |
+
+**Việc phải chạy định kỳ, không phải request**: UC09 (Quét quá hạn → tạo/cập nhật `Phieunhacnho`) — đặt làm console command / cron `php artisan`-style script trong `bin/`, vì UC09 có tác nhân là "Hệ thống" chứ không phải người dùng.
+
+**Chốt thứ tự làm** (tối ưu cho 5 người song song, dựa trên phụ thuộc khóa ngoại): `Goimuon` → `Taikhoan`/`Docgia`/`Nhanvien`/`Nguoigiamho` → `Thedocgia` → `Dausach`/`Cuonsach` → `Phieumuon`/`Chitietphieumuon` → `Dangkigoimuon` → `Dattruoc`, `Lichsugiahanmuon`, `Phieunhacnho`, `Chitietnhacnho`, `Vipham` → `Giahenthe`, `Thanhtoan`, `Baocaothongke`. Làm sai thứ tự này thì người sau phải chờ người trước vì thiếu dữ liệu FK để test.
